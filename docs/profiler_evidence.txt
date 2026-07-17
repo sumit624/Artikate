@@ -1,0 +1,31 @@
+Reproduced locally with: python manage.py shell, sqlite3 backend, 220 orders
+(customer had 200+ orders, matching the ticket's "users with more than 200
+orders" trigger condition), 3 items per order.
+
+--- BEFORE (Order.objects.all(), no select_related/prefetch_related) ---
+orders: 220
+query count: 221          <- 1 for the order list + 1 per order for .items.all()
+elapsed: 85.2 ms           (SQLite, same machine as the app -- see note below)
+
+--- AFTER (Order.objects.for_summary()) ---
+orders: 220
+query count: 2             <- 1 for orders+customer JOIN, 1 prefetch for all items
+elapsed: 17.6 ms
+
+--- django-silk evidence for the actual HTTP view (GET /api/orders/summary/) ---
+silk num_sql_queries for this request: 3   (+1 vs the raw queryset test above
+                                             because the view also does a
+                                             separate Customer.objects.filter()
+                                             lookup before building the queryset)
+silk time_taken (ms): 58.075
+
+Note on elapsed time: this was measured on SQLite with the app and DB on the
+same machine, so absolute milliseconds understate the real-world impact.
+The ticket's production regression (80ms -> 30s+) was almost certainly
+running against Postgres with real network round-trip latency per query
+(managed DB, connection pool, TLS). 221 round trips at even 5-10ms of
+network latency each is 1-2 seconds before any query execution time is
+counted, and that compounds with connection pool contention under
+concurrent requests -- consistent with the reported timeout. The query
+*count* reduction (221 -> 2, independent of hosting environment) is the
+structural evidence; see INCIDENT_LOG.md for the full reasoning.
